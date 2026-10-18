@@ -1,0 +1,15 @@
+# One address for everything, so the sign-in tokens, the discovery documents and the
+# assistant endpoints all share the portal's own origin.
+#   /mcp/*  and the MCP discovery documents  -> assistant service
+#   everything else                           -> the portal
+:8000 {
+	@mcp path /mcp/* /.well-known/oauth-protected-resource/*
+	handle @mcp {
+		reverse_proxy mcp:8001 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy app:8000
+	}
+}

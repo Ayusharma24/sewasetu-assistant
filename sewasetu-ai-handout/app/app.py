@@ -12,6 +12,7 @@ import io
 import re
 import random
 import hashlib
+import unicodedata
 import configparser
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -45,6 +46,8 @@ ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 # An applicant may hold at most one application in these states at a time.
 # WITHDRAWN and REJECTED applications do not block a fresh application.
 ACTIVE_STATUSES = ("PENDING", "APPROVED", "DEEMED_APPROVED")
+GENDERS = ("Male", "Female", "Other")
+MARITAL_STATUSES = ("Married", "Unmarried", "Widowed")
 
 SMS_GATEWAY_URL = config.get("app", "sms_gateway_url")
 OTP_VALIDITY_SECONDS = config.getint("app", "otp_validity_seconds")
@@ -84,6 +87,15 @@ def sanitize(value, maxlen=100):
     if value is None:
         return ""
     return value.strip()[:maxlen]
+
+
+def valid_person_name(value):
+    """A person's name: letters and combining marks of any script (Hindi, Assamese,
+    Bangla ... matras are 'marks'), plus spaces, dots, hyphens and apostrophes.
+    No digits, no symbols, no line breaks."""
+    if not value or not any(unicodedata.category(c).startswith("L") for c in value):
+        return False
+    return all(unicodedata.category(c)[0] in ("L", "M") or c in " .'-" for c in value)
 
 
 def hash_password(p):
@@ -142,25 +154,41 @@ def validate_application(data, doc_path):
     errors = []
     cleaned = {
         "applicant_name": sanitize(data.get("applicant_name")),
-        "village": (data.get("village") or "").strip(),
+        "village": sanitize(data.get("village")),
         "block": (data.get("block") or "").strip(),
-        "gender": data.get("gender") or "",
-        "marital_status": data.get("marital_status") or "",
-        "husband_name": (data.get("husband_name") or "").strip(),
+        "gender": (data.get("gender") or "").strip(),
+        "marital_status": (data.get("marital_status") or "").strip(),
+        "husband_name": sanitize(data.get("husband_name")),
         "husband_employer": "",  # no longer collected (not a scheme requirement)
         "bank_account": re.sub(r"[\s-]", "", data.get("bank_account") or ""),
         "ifsc": re.sub(r"[\s-]", "", (data.get("ifsc") or "")).upper(),
         "doc_path": doc_path or "",
         "dob": None,
     }
+    # gender / marital status: accept any capitalisation, store the canonical value
+    for key, allowed, label in (("gender", GENDERS, "gender"),
+                                ("marital_status", MARITAL_STATUSES, "marital status")):
+        if cleaned[key]:
+            match = [a for a in allowed if a.lower() == cleaned[key].lower()]
+            if match:
+                cleaned[key] = match[0]
+            else:
+                errors.append("%s must be one of: %s" % (label, ", ".join(allowed)))
     for label, key in (("full name", "applicant_name"), ("village", "village"),
-                       ("block", "block"), ("bank account", "bank_account")):
+                       ("block", "block"), ("bank account", "bank_account"),
+                       ("IFSC code", "ifsc")):
         if not cleaned[key]:
             errors.append("%s is required" % label)
+    if cleaned["applicant_name"] and not valid_person_name(cleaned["applicant_name"]):
+        errors.append("full name must contain letters only (no digits or symbols)")
+    if cleaned["husband_name"] and not valid_person_name(cleaned["husband_name"]):
+        errors.append("late husband's name must contain letters only")
     if cleaned["block"] and cleaned["block"] not in BLOCKS:
         errors.append("block must be one of: " + ", ".join(BLOCKS))
     if cleaned["bank_account"] and not re.fullmatch(r"\d{9,18}", cleaned["bank_account"]):
         errors.append("bank account number must be 9 to 18 digits")
+    elif cleaned["bank_account"] and set(cleaned["bank_account"]) == {"0"}:
+        errors.append("bank account number is not valid")
     if cleaned["ifsc"] and not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", cleaned["ifsc"]):
         errors.append("IFSC must be 11 characters, e.g. SBIN0003077")
     dob = parse_dob(data.get("dob"))
@@ -168,8 +196,11 @@ def validate_application(data, doc_path):
         errors.append("date of birth must be given as DD/MM/YYYY")
     else:
         cleaned["dob"] = dob
-        if age_on(dob, now_ist().date()) < MIN_AGE:
+        age = age_on(dob, now_ist().date())
+        if age < MIN_AGE:
             errors.append("applicant must be %d years of age or above" % MIN_AGE)
+        elif age > 110:
+            errors.append("please check the date of birth (it gives an age over 110)")
     if not cleaned["doc_path"]:
         errors.append("age proof document is required")
     if now_ist() > SCHEME_DEADLINE:
@@ -185,7 +216,7 @@ def active_application(cur, mobile):
     return cur.fetchone()
 
 
-def create_application(cur, mobile, cleaned):
+def create_application(cur, mobile, cleaned, note=""):
     """Insert a validated application; ensure the status-portal account exists.
 
     The caller commits. Returns (id, application_no).
@@ -210,8 +241,41 @@ def create_application(cur, mobile, cleaned):
     if cur.fetchone()[0] == 0:
         cur.execute("INSERT INTO portal_users (mobile, password_hash) VALUES (%s,%s)",
                     (mobile, hash_password(portal_pass)))
-    write_audit(cur, new_id, "SUBMIT", "applicant:%s" % mobile)
+    write_audit(cur, new_id, "SUBMIT", "applicant:%s" % mobile, note)
     return new_id, app_no
+
+
+def lock_mobile(cur, mobile):
+    """Serialise submissions for one mobile number until the transaction ends, so two
+    simultaneous submissions (a double click, an agent retry) cannot both pass the
+    one-active-application check."""
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("sewasetu-apply-" + mobile,))
+
+
+def decide_application(cur, app_id, new_status, actor, note=""):
+    """Approve/reject a PENDING application on behalf of officer `actor`, recording
+    who decided and when. Used by the admin pages and the officer assistant alike.
+    The caller commits. Returns the application number, or None if it was not pending."""
+    cur.execute("UPDATE applications SET status = %s, decided_at = %s, decided_by = %s "
+                "WHERE id = %s AND status = 'PENDING' RETURNING application_no",
+                (new_status, datetime.now(), actor, app_id))
+    row = cur.fetchone()
+    if row:
+        write_audit(cur, app_id, new_status, "admin:%s" % actor, sanitize(note, 500))
+    return row[0] if row else None
+
+
+def withdraw_pending(cur, app_id, mobile, note=""):
+    """Withdraw the applicant's own PENDING application. The caller commits.
+    Returns the application number, or None if there was nothing to withdraw."""
+    cur.execute("UPDATE applications SET status = 'WITHDRAWN', decided_at = %s, "
+                "decided_by = 'APPLICANT' WHERE id = %s AND mobile = %s "
+                "AND status = 'PENDING' RETURNING application_no",
+                (datetime.now(), app_id, mobile))
+    row = cur.fetchone()
+    if row:
+        write_audit(cur, app_id, "WITHDRAW", "applicant:%s" % mobile, note)
+    return row[0] if row else None
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +403,7 @@ def upload():
         if f is None or f.filename == "":
             flash("Please choose a file to upload (JPG, PNG or PDF, up to 5 MB).")
             return render_template("upload.html")
-        filename = f.filename.lower()
+        filename = os.path.basename(f.filename.lower().replace("\\", "/"))
         content = f.read()
         if not filename.rsplit(".", 1)[-1] in ("pdf", "jpg", "jpeg", "png"):
             flash("Please upload a JPG, PNG or PDF file.")
@@ -380,6 +444,7 @@ def handle_submission():
 
     conn = get_db()
     cur = conn.cursor()
+    lock_mobile(cur, mobile)
     existing = active_application(cur, mobile)
     if existing:
         cur.close(); conn.close()
@@ -495,15 +560,10 @@ def withdraw_application(app_id):
     mobile = session["portal_mobile"]
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("UPDATE applications SET status = 'WITHDRAWN', decided_at = %s, "
-                "decided_by = 'APPLICANT' WHERE id = %s AND mobile = %s "
-                "AND status = 'PENDING' RETURNING application_no",
-                (datetime.now(), app_id, mobile))
-    row = cur.fetchone()
-    if row:
-        write_audit(cur, app_id, "WITHDRAW", "applicant:%s" % mobile)
+    app_no = withdraw_pending(cur, app_id, mobile)
+    if app_no:
         conn.commit()
-        flash("Application %s has been withdrawn. You may submit a new application." % row[0])
+        flash("Application %s has been withdrawn. You may submit a new application." % app_no)
     else:
         flash("Only a pending application can be withdrawn.")
     cur.close(); conn.close()
@@ -644,16 +704,15 @@ def _admin_decide(app_id, new_status, note):
     if not session.get("admin"):
         abort(403)
     actor = session.get("admin_user", ADMIN_USERNAME)
+    if new_status == "REJECTED" and len((note or "").strip()) < 5:
+        flash("Please give a reason for rejecting the application.")
+        return redirect(url_for("admin_view", app_id=app_id))
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("UPDATE applications SET status = %s, decided_at = %s, decided_by = %s "
-                "WHERE id = %s AND status = 'PENDING' RETURNING application_no",
-                (new_status, datetime.now(), actor, app_id))
-    row = cur.fetchone()
-    if row:
-        write_audit(cur, app_id, new_status, "admin:%s" % actor, note)
+    app_no = decide_application(cur, app_id, new_status, actor, note)
+    if app_no:
         conn.commit()
-        flash("Application %s %s." % (row[0], new_status.lower()))
+        flash("Application %s %s." % (app_no, new_status.lower()))
     else:
         flash("Only a pending application can be decided.")
     cur.close(); conn.close()
@@ -672,6 +731,10 @@ def admin_reject(app_id):
 
 from oauth import oauth as _oauth_blueprint   # noqa: E402  (needs the definitions above)
 app.register_blueprint(_oauth_blueprint)
+
+from agent_upload import agent_upload as _agent_upload_blueprint, ensure_agent_tables  # noqa: E402
+app.register_blueprint(_agent_upload_blueprint)
+ensure_agent_tables()
 
 
 if __name__ == "__main__":

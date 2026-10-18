@@ -1,0 +1,9 @@
+# Used only by the assistant (MCP) service. The portal image keeps requirements.txt as it was.
+# PyJWT is newer here because the MCP toolkit needs 2.10 or later.
+Flask==2.2.5
+psycopg2-binary==2.9.9
+requests==2.28.2
+fpdf2==2.7.4
+PyJWT[crypto]>=2.10.1
+mcp==1.30.0
+uvicorn>=0.30

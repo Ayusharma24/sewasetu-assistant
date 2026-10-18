@@ -12,20 +12,57 @@ services:
 
   app:
     build: ./app
-    ports:
-      - "8000:8000"
+    # reached through the proxy (below), which publishes port 8000
+    expose:
+      - "8000"
     environment:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-me-before-deploying}
       # the address at which people reach this portal; stamped into sign-in tokens and
       # discovery documents, so it must be the public one when deployed
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      # signs session cookies and upload links; must be the same for app and mcp.
+      # Set a long random value when deploying.
+      SECRET_KEY: ${SECRET_KEY:-local-development-only-change-me}
     depends_on:
       - db
       - smsgw
     volumes:
       - uploads:/var/sewasetu/uploads
       - applogs:/var/log/sewasetu
+
+  # The two assistant endpoints: /mcp/citizen and /mcp/officer
+  mcp:
+    build:
+      context: ./app
+      dockerfile: Dockerfile.mcp
+    expose:
+      - "8001"
+    environment:
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-me-before-deploying}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      SECRET_KEY: ${SECRET_KEY:-local-development-only-change-me}
+      # leave empty for all blocks, or e.g. "Sonari,Namti" to run a pilot in some blocks only
+      ASSISTANT_PILOT_BLOCKS: ${ASSISTANT_PILOT_BLOCKS:-}
+    depends_on:
+      - db
+      - smsgw
+      - app
+    volumes:
+      - uploads:/var/sewasetu/uploads
+      - applogs:/var/log/sewasetu
+
+  # Single public entrance: portal + assistant endpoints on one address
+  proxy:
+    image: caddy:2-alpine
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - app
+      - mcp
 
   scheduler:
     build: ./app
@@ -43,6 +80,30 @@ services:
     # users via the app at /__gateway/ (so no second host port is needed)
     expose:
       - "8025"
+
+  # Plays invented citizens and officers against the running system and checks the
+  # database afterwards. Not started by default:
+  #   docker compose --profile evals run --rm evals
+  evals:
+    profiles: ["evals"]
+    build:
+      context: ./app
+      dockerfile: Dockerfile.mcp
+    # share the proxy's network so http://localhost:8000 means the same thing here
+    network_mode: "service:proxy"
+    depends_on:
+      - proxy
+    environment:
+      BASE: http://localhost:8000
+      DB_HOST: db
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-me-before-deploying}
+      RESULTS: /out/eval_results.json
+    volumes:
+      - ./evals:/evals:ro
+      - ./evals/out:/out
+      # to confirm uploaded age-proof files really exist on disk
+      - uploads:/var/sewasetu/uploads:ro
+    command: ["python", "/evals/run_evals.py"]
 
 volumes:
   pgdata:
