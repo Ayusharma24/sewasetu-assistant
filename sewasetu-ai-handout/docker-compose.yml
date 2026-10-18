@@ -30,6 +30,8 @@ services:
     volumes:
       - uploads:/var/sewasetu/uploads
       - applogs:/var/log/sewasetu
+      # results of the evals, shown at /eval-dashboard
+      - ./evals/out:/evals_out:ro
 
   # The two assistant endpoints: /mcp/citizen and /mcp/officer
   mcp:

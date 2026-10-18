@@ -736,6 +736,9 @@ from agent_upload import agent_upload as _agent_upload_blueprint, ensure_agent_t
 app.register_blueprint(_agent_upload_blueprint)
 ensure_agent_tables()
 
+from eval_dashboard import eval_dashboard as _eval_dashboard_blueprint  # noqa: E402
+app.register_blueprint(_eval_dashboard_blueprint)
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=8000, debug=False)

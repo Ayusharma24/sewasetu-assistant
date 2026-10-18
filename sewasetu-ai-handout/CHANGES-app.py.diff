@@ -1,5 +1,5 @@
 --- /mnt/user-data/uploads/1792231720957_app.py	2026-10-17 10:08:42.615362000 +0000
-+++ app/app.py	2026-10-18 03:44:50.077733514 +0000
++++ app/app.py	2026-10-18 16:44:35.286964787 +0000
 @@ -12,6 +12,7 @@
  import re
  import random
@@ -206,13 +206,16 @@
      else:
          flash("Only a pending application can be decided.")
      cur.close(); conn.close()
-@@ -673,6 +732,10 @@
+@@ -673,6 +732,13 @@
  from oauth import oauth as _oauth_blueprint   # noqa: E402  (needs the definitions above)
  app.register_blueprint(_oauth_blueprint)
  
 +from agent_upload import agent_upload as _agent_upload_blueprint, ensure_agent_tables  # noqa: E402
 +app.register_blueprint(_agent_upload_blueprint)
 +ensure_agent_tables()
++
++from eval_dashboard import eval_dashboard as _eval_dashboard_blueprint  # noqa: E402
++app.register_blueprint(_eval_dashboard_blueprint)
 +
  
  if __name__ == "__main__":
