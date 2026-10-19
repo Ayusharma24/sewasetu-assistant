@@ -360,7 +360,8 @@ def run():
     mine = appid
     say("Sunita", "What is waiting for me?")
     r = tool("officer", "list_queue", {"block": "Sonari", "limit": 3}, otok)
-    check("Queue shows oldest first, with flags", r.get("showing") == 3 and "flags" in r["applications"][0], r.get("summary"))
+    dates = [a["submitted_on"] for a in r.get("applications", [])]
+    check("Queue shows pending cases oldest first, each with flags", r.get("showing", 0) >= 1 and dates == sorted(dates) and all("flags" in a for a in r["applications"]), r.get("summary"))
     say("Sunita", "Open Kamla Devi's application.")
     g = tool("officer", "get_application", {"application_number": appno}, otok)
     check("The case opens with the checks already done (age on the day, document, bank format)",

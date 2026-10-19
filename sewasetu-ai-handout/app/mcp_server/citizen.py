@@ -190,6 +190,10 @@ def get_age_proof_upload_link() -> dict:
         "tell_the_person": ("Please open this link on your phone, choose the photo or PDF of "
                             "your age proof, and press Upload. Then come back and tell me."
                             if not doc else "The document is received. You can go on."),
+        "if_you_can_run_shell_commands": (
+            "If the person's file is on a machine you can run commands on, you can upload it yourself: "
+            "curl -F \"document=@/path/to/age_proof.jpg\" \"%s\"  (then call this tool again to confirm). "
+            "Never upload a file the person has not given you." % link) if not doc else None,
     }
 
 

@@ -96,7 +96,8 @@ services:
     depends_on:
       - proxy
     environment:
-      BASE: http://localhost:8000
+      # the evals sign in and call the endpoints exactly as an outside assistant would
+      BASE: ${PUBLIC_BASE_URL:-http://localhost:8000}
       DB_HOST: db
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-me-before-deploying}
       RESULTS: /out/eval_results.json
