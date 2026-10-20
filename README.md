@@ -34,3 +34,8 @@ docker compose --profile evals run --rm evals            # invented people, DB c
 Settings go in a `.env` file next to `docker-compose.yml` (never committed): `PUBLIC_BASE_URL`, `ADMIN_PASSWORD`, `SECRET_KEY`. Optional: `ASSISTANT_PILOT_BLOCKS="Sonari,Namti"` switches the assistants on for some blocks only (default: all).
 
 The nightly deemed-approval job is the `scheduler` service of the original handout.
+
+## Reviewer access
+Officer login: username `admin`, password `YOUR-ADMIN-PASSWORD`.
+Citizens sign in with a mobile number and an OTP, read from the portal's SMS console at /__gateway/.
+Note: the nightly deemed-approval job (the `scheduler` service) is left off in this demo deployment, so the demo queue stays as recorded. Start it with `docker compose up -d scheduler`.

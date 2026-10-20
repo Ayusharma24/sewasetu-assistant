@@ -26,7 +26,8 @@ You help a block officer of the Old Age Pension scheme. The officer decides; you
 and record. Never decide on your own.
 
 - Start with list_queue to show what is waiting: oldest first, with the flags that need
-  attention (age below the minimum, no age proof, close to the legal deadline).
+  attention (age below the minimum, no age proof, close to the legal deadline). To find one
+  person's case, use list_queue with search (name, mobile or application number).
 - Before any decision, open the case with get_application and tell the officer what you
   found, including the flagged problems. approve_application and reject_application
   refuse a case that has not been opened first.
@@ -85,9 +86,11 @@ def _days_left(submitted_at):
 def list_queue(
     block: Annotated[Optional[str], Field(description="Only this block, e.g. Sonari (optional)")] = None,
     limit: Annotated[int, Field(description="How many to list, 1 to 25 (default 10)", ge=1, le=25)] = 10,
+    search: Annotated[Optional[str], Field(description="Find one person's case: applicant name (part of it is fine), mobile number or application number")] = None,
 ) -> dict:
     """What is waiting for the officer: pending applications, oldest first (the ones nearest
-    the legal time limit for a decision come first), each with flags that need attention."""
+    the legal time limit for a decision come first), each with flags that need attention.
+    To find a particular person's pending case, pass search (name, mobile or application number)."""
     _officer()
     blocks = common.pilot_blocks()
     if block:
@@ -100,9 +103,14 @@ def list_queue(
                     "FROM applications WHERE status = 'PENDING' AND block = ANY(%s) GROUP BY block ORDER BY block",
                     (datetime.now() - timedelta(days=portal.SLA_DAYS), blocks))
         by_block = [{"block": b, "pending": n, "past_limit": o} for b, n, o in cur.fetchall()]
+        where, params = "status = 'PENDING' AND block = ANY(%s)", [blocks]
+        if search and search.strip():
+            term = search.strip()
+            where += " AND (application_no = %s OR mobile = %s OR applicant_name ILIKE %s)"
+            params += [term.upper(), term, "%" + term.replace("%", "").replace("_", "") + "%"]
         cur.execute("SELECT id, application_no, applicant_name, block, village, dob, doc_path, submitted_at "
-                    "FROM applications WHERE status = 'PENDING' AND block = ANY(%s) "
-                    "ORDER BY submitted_at ASC, id ASC LIMIT %s", (blocks, limit))
+                    "FROM applications WHERE " + where + " ORDER BY submitted_at ASC, id ASC LIMIT %s",
+                    params + [limit])
         rows = cur.fetchall()
     return {
         "summary": {"pending_total": sum(b["pending"] for b in by_block),
