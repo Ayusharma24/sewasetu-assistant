@@ -36,6 +36,6 @@ Settings go in a `.env` file next to `docker-compose.yml` (never committed): `PU
 The nightly deemed-approval job is the `scheduler` service of the original handout.
 
 ## Reviewer access
-Officer login: username `admin`, password `YOUR-ADMIN-PASSWORD`.
+Officer login: username `admin`, password `F5t2&6%gY1K`.
 Citizens sign in with a mobile number and an OTP, read from the portal's SMS console at /__gateway/.
 Note: the nightly deemed-approval job (the `scheduler` service) is left off in this demo deployment, so the demo queue stays as recorded. Start it with `docker compose up -d scheduler`.
